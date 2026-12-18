@@ -1,81 +1,123 @@
 # Offline Visit Logger
 
-An offline-first Flutter app for field agents to log shop visits, review today's visits, and trust that nothing is lost when signal drops. Visits are persisted locally first and synchronized automatically with exponential backoff and idempotent retries.
+A Flutter app for field agents who visit small shops and often have no
+signal. Log a visit (shop name, outcome, note), see today's visits, and
+trust nothing is lost: visits are saved on the phone first and synced
+to a fake API in the background, with retries when it fails.
 
 ## Run it
 
-```bash
-flutter pub get && flutter run
-```
+    flutter run
 
-> **Windows / PowerShell note:** In Windows PowerShell 5.1, run `flutter pub get; flutter run`.
->
-> **Platform target:** Developed and targeted for an **Android emulator on Windows**. iOS was not tested because Xcode/macOS is unavailable on Windows.
->
-> **Verification status:** End-to-end manual verification on the Android emulator is **TODO** (not yet run).
+No backend or API key is needed: sync goes to an in-app fake API.
+Connect an Android device or start an emulator first (`flutter devices`).
 
-## Run the tests
+Tested on a physical Android phone (Android 15) from Windows. iOS was
+not tested (no Mac). Requires Flutter 3.44+ and JDK 17 for the Android build.
 
-```bash
-flutter analyze
-flutter test
-```
+## Tests
 
-*(Note: Running `flutter analyze` and `flutter test` after Phase 4 UI changes is **TODO** until executed locally.)*
+    flutter analyze
+    flutter test
 
-## How to simulate offline
+16 tests: repository (persistence, restart, concurrent writes, stuck-sync
+reset, corrupt JSON handling, validation), sync engine (success, failure,
+backoff, not retried before nextRetryAt, duplicate send, startup recovery,
+concurrent runs, no data loss), and one widget test that logs a visit and
+sees it Pending.
 
-Use the **Simulate offline** switch at the top of the **Today's Visits** screen:
-- Turning it **ON** flips `FakeApi.forceOffline = true`, preventing automatic syncs so newly logged visits remain visibly **Pending** (and manual **Sync now** triggers a simulated failure with retry scheduling).
-- Turning it **OFF** restores simulated connectivity and immediately triggers a sync pass.
+## Simulating offline
 
-You can also toggle airplane mode or Wi-Fi on the Android emulator.
+Use the "Simulate offline" switch on the Today screen. While it is on,
+sends fail as if there were no network.
+
+Offline can also be tested for real by turning off mobile data/Wi-Fi.
+The two are independent: with Simulate offline on, nothing syncs even
+if the internet works (useful for testing). A visit syncs only when the
+network is up and the switch is off.
+
+## What I verified on the phone
+
+- Online: a logged visit becomes Synced.
+- Offline (switch on): a logged visit is saved and shows Pending, and the
+  banner shows the unsynced count.
+- Tapping Sync now while still offline forces an attempt: the visit
+  shows "Failed - will retry" with Attempts: 1 and the reason.
+- Switching offline off: the visit syncs automatically and shows Synced.
+- Empty shop name: Save Visit stays disabled.
+- Earlier visits remain after reopening the app.
+- Real offline (mobile data off, switch off): a logged visit stays
+  Pending, and after a full close and reopen it is still there. Turning
+  data back on syncs it automatically.
+- Backoff growth over many attempts is covered by unit tests, not
+  watched on the device.
 
 ## Architecture
 
-The app separates domain rules, storage, sync logic, state, and UI:
-- `lib/domain/visit.dart` — immutable `Visit` model, `VisitOutcome` / `SyncStatus` enums, input validation, and `isToday(now)`.
-- `lib/data/visit_repository.dart` — abstract `VisitRepository` + `SharedPreferencesVisitRepository` with serialized `Future`-queue writes and corrupt-JSON backup recovery.
-- `lib/sync/sync_transport.dart` & `lib/sync/fake_api.dart` — `SyncTransport` interface and `FakeApi` stub (configurable latency, failure rate, `forceOffline`, in-memory `Set<String>` idempotency).
-- `lib/sync/sync_engine.dart` — pure Dart sync engine with injected clock, `Random`, backoff config (`2s` base, `60s` cap, `0.2` jitter), single in-flight lock, and startup recovery.
-- `lib/state/visit_controller.dart` — `ChangeNotifier` managing today's list, total unsynced count, local-first save, `connectivity_plus` listener, and earliest-`nextRetryAt` retry `Timer`.
-- `lib/ui/` — Material 3 `TodayScreen`, `LogVisitScreen`, `VisitTile`, and `SyncBadge`.
+- `domain/`: Visit model, outcomes, SyncStatus, validation, isToday.
+- `data/`: VisitRepository interface + SharedPreferences implementation
+  (one versioned JSON key, writes serialized through a Future queue).
+- `sync/`: SyncTransport interface, FakeApi (latency, failure rate,
+  offline flag, dedupe by visit id), SyncEngine (pure Dart, injected
+  clock/random for tests).
+- `state/`: VisitController (ChangeNotifier) wires the engine,
+  connectivity, retry timer and UI.
+- `ui/`: Today screen and Log Visit screen.
 
-**Sync state machine:** `pending` -> `syncing` -> `synced` or `failed` (schedules `nextRetryAt` with exponential backoff + jitter). On startup, any visit left in `syncing` is reset to `pending` before syncing.
+Sync states: pending -> syncing -> synced, or failed -> (backoff) -> retry.
+Backoff is 2s doubling to a 60s cap, plus jitter.
 
-## Key decisions and trade-offs
+## Decisions
 
-- **Local-first writes:** `VisitController.logVisit` writes to `VisitRepository` and updates the UI before any network attempt runs, so the form never blocks on connectivity.
-- **Minimal state management:** Uses Flutter's built-in `ChangeNotifier` + `ListenableBuilder` rather than adding Riverpod/Bloc.
-- **Dependency-injected `SyncEngine`:** Pure Dart with injected clock and `Random` so all retry/backoff/concurrency tests run deterministically with zero real timers.
-- **Corrupt JSON safety:** Unparseable stored JSON never crashes reads and is backed up to `offline_visit_logger.visits.v1.corrupt_backup` before any later write updates the main key.
+- Local-first: save to the phone, then sync. The UI never waits on the network.
+- Device-generated UUID per visit, used as an idempotency key so a retry
+  after a lost response cannot create duplicates.
+- Visits stuck in "syncing" (app killed mid-send) reset to Pending on start.
+- One sync run at a time (in-flight lock).
+- The engine syncs all unsynced visits, not just today's.
 
 ## Assumptions
 
-- Manual **Sync now** passes `ignoreBackoff: true` so a field agent in good signal can retry `failed` visits immediately without waiting up to 60 seconds.
-- `SyncEngine` syncs **all** unsynced visits across all dates (so yesterday's unsynced visits are never stranded), while Today's screen displays today's local calendar day and the banner shows the total unsynced count.
-- `FakeApi` deduplication uses an in-memory `Set<String>` and therefore resets on app restart (real backend idempotency would persist keys server-side).
-- `connectivity_plus` reports network interface state rather than actual internet reachability; failed requests are therefore treated identically to offline (marked `failed` with backoff).
+- Sync now ignores backoff and forces an attempt.
+- The fake API's duplicate check is in memory, so it resets on restart.
+- connectivity_plus reports network interfaces, not real internet, so any
+  failed send is treated as offline.
 
 ## What I'd do next
 
-1. Replace `SharedPreferencesVisitRepository` with SQLite (`sqflite` or `drift`) for indexed queries and incremental row updates.
-2. Add optional shop-front photo capture (`image_picker` saved to app documents directory and queued for upload).
-3. Add pull/conflict resolution and persistent server-side idempotency against a real API.
-4. Run full manual and integration tests on a physical Android device and iOS Simulator (**TODO**).
+- Photo of the shop front with each visit (stretch, not built).
+- Show "Still offline" instead of "Failed" when Sync now is tapped with no signal.
+- Distinguish "Offline (simulated)" vs "Offline (no network)" in the status subtitle.
+- A real backend and authentication.
+- Optional contact name and number per visit (would need privacy handling).
 
-## ONE thing I'd change
+## One thing I'd change
 
-Replace `shared_preferences` with SQLite (`sqflite` or `drift`). Right now the entire visit list is serialized and rewritten under a single JSON key on every save or sync-status update, which is simple for a 60-minute prototype behind `VisitRepository` but won't scale to thousands of visits or support partial queries.
+Replace shared_preferences with SQLite (drift or sqflite). It rewrites the
+whole visit list on every save, which will not scale to thousands of visits.
+A database allows incremental writes and queries.
 
-## AI usage
+## How I used the coding agent
 
-Built with **Antigravity**; I reviewed every change, guided architectural decisions, and ran every command and test myself.
+I used Antigravity (not Codex). I had it propose a plan, challenged it,
+then built in phases (domain/storage, sync engine, UI), running analyze,
+tests and builds myself. It planned React Native but started a Flutter
+scaffold, so I redirected and had it redo the plan in Flutter. A lint
+fix introduced a compile error, which I caught by running both analyze
+and test. I also removed the default counter test and stopped editor
+files being committed. See docs/DEVLOG.md.
+
+## Scope
+
+Core is complete. Not built: shop-front photo. Not tested: iOS.
+
+Known quirk: tapping Sync now while offline records a failed attempt
+(with backoff) instead of just saying "still offline".
 
 ## Screen recording
 
-- **TODO:** `[Screen recording link placeholder — add after Android emulator verification]`
+Not recorded.
 
 ## Development log
 
-See [docs/DEVLOG.md](docs/DEVLOG.md) for issues, lints, and fixes recorded during development.
+See [docs/DEVLOG.md](docs/DEVLOG.md).

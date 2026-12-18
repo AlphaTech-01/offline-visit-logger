@@ -52,3 +52,17 @@ Issues, lints, test failures, and design adjustments encountered while building 
 - **Cause:** Replacement text accidentally kept a second `_clock = clock ?? DateTime.now,` line below `}) :`.
 - **Fix:** Removed the duplicate initializer so `_clock` has a single initializer (`_clock = clock ?? DateTime.now`).
 - **What I'd check next time:** After a lint fix, run `flutter analyze` AND `flutter test` before moving on.
+
+## 2026-12-18 — Phase 5: Gradle `buildLogic.lock` timeout and unset `JAVA_HOME`
+- **Phase:** Phase 5 (Verify / Android Build)
+- **Issue:** `flutter run` timed out after 6m6s waiting on `android\.gradle\noVersion\buildLogic.lock` held by `java` PID `9164`, and `.\gradlew.bat --stop` failed because `JAVA_HOME` was not set and `java` was not on `PATH`.
+- **Cause:** A lingering background `java` / Gradle daemon held the build lock, and `gradlew.bat` could not locate a JDK without `JAVA_HOME`.
+- **Fix:** Terminated the lingering `java` process (`Stop-Process -Force`) and removed the stale `buildLogic.lock` file.
+- **What I'd check next time:** Configure `JAVA_HOME` (e.g., to Android Studio's JBR / JDK 17) so `gradlew.bat --stop` works cleanly.
+
+## 2026-12-18 — Phase 5: `:jni:buildCMakeDebug[x86]` directory delete failure on Windows
+- **Phase:** Phase 5 (Verify / Android Build)
+- **Issue:** After installing NDK `28.2.13676358`, Build-Tools `36`, Android `35`/`36`, and CMake `3.22.1`, `flutter run -d KBWOX8X4EQJRSSEY` failed in `:jni:buildCMakeDebug[x86]` (`Unable to delete directory ...\build\jni\intermediates\cxx\...\obj\x86`).
+- **Cause:** Windows file lock inside `build\jni` (pulled in by `connectivity_plus` -> `jni`) when Gradle attempted to clean/rebuild native CMake outputs.
+- **Fix:** Stopped lingering `java`/`cmake`/`ninja` processes, deleted `build\`, and re-ran `flutter run -d KBWOX8X4EQJRSSEY`, which built and installed `app-debug.apk` in `13.8s`.
+- **What I'd check next time:** Avoid placing active Gradle/CMake build directories under Desktop/OneDrive-indexed folders, or clean `build\` after fresh SDK/NDK installation.
