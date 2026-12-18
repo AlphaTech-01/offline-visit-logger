@@ -26,8 +26,8 @@ abstract class VisitRepository {
 class SharedPreferencesVisitRepository implements VisitRepository {
   SharedPreferencesVisitRepository(
     this._prefs, {
-    void Function(String message, Object error)? onCorruption,
-  }) : _onCorruption = onCorruption;
+    this._onCorruption,
+  });
 
   static const String storageKey = 'offline_visit_logger.visits.v1';
   static const String corruptBackupKey =
